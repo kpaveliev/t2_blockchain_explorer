@@ -1,0 +1,4 @@
+bitcoinrpc
+lmdb
+python-dotenv
+base58
