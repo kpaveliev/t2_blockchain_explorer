@@ -9,6 +9,13 @@ from dotenv import load_dotenv
 
 from bitcoinrpc.authproxy import AuthServiceProxy, JSONRPCException
 
+# Импортируем наш декодер
+try:
+    from address_decoder import decode_script_to_address
+except ImportError:
+    print("❌ Ошибка: Не найден файл 'address_decoder.py'. Убедитесь, что он сохранен в папке проекта.")
+    sys.exit(1)
+
 # Настройка логирования
 logging.basicConfig(level=logging.DEBUG, format='%(asctime)s - %(levelname)s - %(message)s')
 
@@ -55,7 +62,7 @@ def rpc_getblock(rpc, block_hash, verbosity):
 def set_last_indexed_height(height):
     """Обновляет высоту последнего проиндексированного блока."""
     with env.begin(write=True) as txn:
-        logging.debug(f"Обновление последней проиндексированной высоты: {height}")
+        logging.debug(f"[LMDB:meta_info] ЗАПИСЬ: last_indexed_height = {height}")
         txn.put(b'last_indexed_height', str(height).encode('utf-8'), db=meta_db)
 
 def get_last_indexed_height():
@@ -64,24 +71,24 @@ def get_last_indexed_height():
         height_bytes = txn.get(b'last_indexed_height', db=meta_db)
         if height_bytes:
             height = int(height_bytes.decode('utf-8'))
-            logging.debug(f"Получена последняя проиндексированная высота: {height}")
+            logging.debug(f"[LMDB:meta_info] ЧТЕНИЕ: last_indexed_height = {height}")
             return height
-        logging.debug("База meta_db пуста, начинаем с блока 0")
+        logging.debug("[LMDB:meta_info] База meta_db пуста, начинаем с блока 0")
         return -1
 
-def add_txid_to_address_history(address, txid):
+def add_txid_to_address_history(address, txid, role="адрес"):
     """Добавляет TXID к истории транзакций адреса."""
     address_key = address.encode('utf-8')
     with env.begin(db=address_db, write=True) as txn:
-        logging.debug(f"   Проверка истории TXID для адреса: {address}")
+        logging.debug(f"[LMDB:address_transactions] Проверка истории для адреса: {address}")
         data = txn.get(address_key)
         txid_list = json.loads(data.decode('utf-8')) if data else []
         if txid not in txid_list:
             txid_list.append(txid)
             txn.put(address_key, json.dumps(txid_list).encode('utf-8'))
-            logging.debug(f"   Добавлен TXID {txid} в историю адреса {address}")
+            logging.debug(f"[LMDB:address_transactions] ЗАПИСЬ: TXID {txid} в историю адреса {address} ({role})")
         else:
-            logging.debug(f"   TXID {txid} уже существует в истории адреса {address}")
+            logging.debug(f"[LMDB:address_transactions] TXID {txid} уже существует в истории адреса {address}")
 
 def get_sender_address_from_utxo(utxo_key):
     """
@@ -89,20 +96,20 @@ def get_sender_address_from_utxo(utxo_key):
     """
     utxo_key_bytes = utxo_key.encode('utf-8')
     with env.begin(db=utxo_db, write=True) as txn:
-        logging.debug(f"   Поиск UTXO по ключу: {utxo_key}")
+        logging.debug(f"[LMDB:utxo_outputs] Поиск UTXO: {utxo_key}")
         address_bytes = txn.get(utxo_key_bytes)
         if address_bytes:
             txn.delete(utxo_key_bytes)
             address = address_bytes.decode('utf-8')
-            logging.debug(f"   Найден адрес отправителя: {address} для UTXO {utxo_key}")
+            logging.debug(f"[LMDB:utxo_outputs] УДАЛЕНИЕ: UTXO {utxo_key} (адрес: {address})")
             return address
-        logging.warning(f"   UTXO {utxo_key} не найден в базе")
+        logging.warning(f"[LMDB:utxo_outputs] UTXO {utxo_key} не найден в базе")
         return None
 
 def add_utxo(utxo_key, address):
     """Добавляет новый UTXO в базу данных."""
     with env.begin(db=utxo_db, write=True) as txn:
-        logging.debug(f"   Запись нового UTXO: {utxo_key} для адреса {address}")
+        logging.debug(f"[LMDB:utxo_outputs] ЗАПИСЬ: UTXO {utxo_key} -> адрес {address}")
         txn.put(utxo_key.encode('utf-8'), address.encode('utf-8'))
 
 # --- Основные функции логирования и индексации ---
@@ -124,6 +131,52 @@ def connect_to_rpc():
     except Exception as e:
         logging.error(f"Непредвиденная ошибка подключения: {e}")
         sys.exit(1)
+
+def extract_address_from_script_pubkey(script_pubkey, txid, vout_index):
+    """
+    Извлекает адрес из scriptPubKey, используя сначала RPC, затем декодер.
+    """
+    # Первая попытка: извлечение через RPC
+    receiver_address = script_pubkey.get('address')
+    if not receiver_address and 'addresses' in script_pubkey:
+        addresses = script_pubkey['addresses']
+        if addresses:
+            receiver_address = addresses[0]
+            logging.debug(f"   [VOUT #{vout_index}] ✅ RPC УСПЕХ: Извлечён адрес из 'addresses': {receiver_address}")
+            return receiver_address
+
+    if receiver_address:
+        logging.debug(f"   [VOUT #{vout_index}] ✅ RPC УСПЕХ: Адрес: {receiver_address}")
+        return receiver_address
+
+    # Вторая попытка: использование нашего декодера
+    script_hex = script_pubkey.get('hex')
+    script_type = script_pubkey.get('type', 'unknown')
+    
+    if not script_hex:
+        logging.debug(f"   [VOUT #{vout_index}] ⚠️ Нет hex-представления скрипта для декодера.")
+        return None
+
+    # Пропускаем OP_RETURN и неизвестные типы
+    if script_type in ['nulldata', 'unknown']:
+        logging.debug(f"   [VOUT #{vout_index}] ❕ ПРОПУСК: Тип скрипта '{script_type}'. Декодирование адреса невозможно.")
+        return None
+
+    logging.debug(f"   [VOUT #{vout_index}] ⚠️ RPC НЕ вернул адрес. Тип скрипта: {script_type}. Запуск рукописного декодера.")
+    
+    try:
+        custom_address = decode_script_to_address(script_hex)
+        
+        if custom_address:
+            logging.debug(f"   [VOUT #{vout_index}] 💡 РУКОПИСНЫЙ УСПЕХ: Адрес: {custom_address}")
+            return custom_address
+        else:
+            logging.debug(f"   [VOUT #{vout_index}] ❌ РУКОПИСНЫЙ ПРОВАЛ: Декодер не смог распознать скрипт.")
+            return None
+            
+    except Exception as e:
+        logging.error(f"   [VOUT #{vout_index}] ❌ РУКОПИСНЫЙ ПРОВАЛ: Исключение в декодере: {e}")
+        return None
 
 def process_transaction(rpc, tx, current_tx_index, total_tx_in_block):
     """
@@ -149,9 +202,7 @@ def process_transaction(rpc, tx, current_tx_index, total_tx_in_block):
             sender_address = get_sender_address_from_utxo(utxo_key)
             if sender_address:
                 logging.debug(f"   [VIN #{vin_index}] Восстановлен адрес отправителя: {sender_address}")
-                add_txid_to_address_history(sender_address, txid)
-                logging.debug(f"   [VIN #{vin_index}] Запись {txid} в историю адреса {sender_address} (Отправитель).")
-                logging.debug(f"   [VIN #{vin_index}] UTXO {utxo_key} удален из базы данных UTXO.")
+                add_txid_to_address_history(sender_address, txid, "отправитель")
             else:
                 logging.warning(f"   [VIN #{vin_index}] Не удалось найти UTXO {utxo_key} в базе. Возможно, индекс неполный.")
 
@@ -159,34 +210,34 @@ def process_transaction(rpc, tx, current_tx_index, total_tx_in_block):
     # 2.2 Обработка выходов (vout)
     # =========================================================================
     logging.debug(f"   [VOUT] Обработка {len(tx['vout'])} выход(ов) для TXID: {txid}")
+    
+    successful_outputs = 0
     for vout_index, vout in enumerate(tx['vout']):
         vout_n = vout['n']
         logging.debug(f"   [VOUT #{vout_index}] Обработка выхода: {txid}:{vout_n}")
 
         if 'scriptPubKey' in vout:
             script_pubkey = vout['scriptPubKey']
-            script_type = script_pubkey.get('type', 'unknown')
-            logging.debug(f"   [VOUT #{vout_index}] Тип скрипта: {script_type}")
-
-            receiver_address = script_pubkey.get('address')
-            if not receiver_address and 'addresses' in script_pubkey:
-                addresses = script_pubkey['addresses']
-                if addresses:
-                    receiver_address = addresses[0]
-                    logging.debug(f"   [VOUT #{vout_index}] Извлечён адрес из 'addresses': {receiver_address}")
+            
+            # Используем нашу улучшенную функцию извлечения адреса
+            receiver_address = extract_address_from_script_pubkey(script_pubkey, txid, vout_index)
 
             if receiver_address:
                 utxo_key = f"{txid}:{vout_n}"
                 add_utxo(utxo_key, receiver_address)
-                logging.debug(f"   [VOUT #{vout_index}] Создан новый UTXO: {utxo_key} для адреса {receiver_address}.")
-                add_txid_to_address_history(receiver_address, txid)
-                logging.debug(f"   [VOUT #{vout_index}] Запись {txid} в историю адреса {receiver_address} (Получатель).")
+                logging.debug(f"   [VOUT #{vout_index}] [LMDB:utxo_outputs] ЗАПИСЬ: Создан новый UTXO {utxo_key} для адреса {receiver_address}")
+                add_txid_to_address_history(receiver_address, txid, "получатель")
+                successful_outputs += 1
             else:
                 logging.debug(f"   [VOUT #{vout_index}] Не удалось извлечь адрес для выхода {txid}:{vout_n}. Пропуск.")
         else:
             logging.debug(f"   [VOUT #{vout_index}] Поле scriptPubKey отсутствует для выхода {txid}:{vout_n}. Пропуск.")
 
-    logging.info(f"[{current_tx_index}/{total_tx_in_block}] Транзакция {txid} обработана успешно.")
+    # Логируем общий результат обработки транзакции
+    if successful_outputs > 0:
+        logging.info(f"[{current_tx_index}/{total_tx_in_block}] ✅ Транзакция {txid[:10]}... обработана успешно. Извлечено {successful_outputs} адрес(ов).")
+    else:
+        logging.warning(f"[{current_tx_index}/{total_tx_in_block}] ⚠️ Транзакция {txid[:10]}...: не удалось извлечь ни одного адреса.")
 
 def index_block(rpc, block_height, current_blockchain_height):
     """Индексирует один блок."""
@@ -201,19 +252,21 @@ def index_block(rpc, block_height, current_blockchain_height):
         total_tx = len(block['tx'])
         logging.info(f"Блок {block_height} содержит {total_tx} транзакций. Хеш: {block_hash[:10]}...")
         
+        successful_txs = 0
         for i, tx in enumerate(block['tx']):
             logging.info(f"   Обработка транзакции {i + 1}/{total_tx}...")
             process_transaction(rpc, tx, i + 1, total_tx)
+            successful_txs += 1
             
         set_last_indexed_height(block_height)
-        logging.info(f"Блок {block_height} успешно проиндексирован и зафиксирован.")
+        logging.info(f"✅ Блок {block_height} успешно проиндексирован. Обработано {successful_txs}/{total_tx} транзакций.")
         return True
     
     except JSONRPCException as e:
-        logging.error(f"Ошибка RPC при получении блока {block_height}: {e}")
+        logging.error(f"❌ Ошибка RPC при получении блока {block_height}: {e}")
         return False
     except Exception as e:
-        logging.critical(f"Критическая ошибка при индексации блока {block_height}: {e}")
+        logging.critical(f"❌ Критическая ошибка при индексации блока {block_height}: {e}")
         return False
 
 def main():
