@@ -42,12 +42,18 @@ def base58check_encode(version_prefix: bytes, hash_data: bytes) -> str:
     # Добавление символа '1' за каждый ведущий 0x00 байт
     return '1' * leading_zeros + encoded_string
 
+def hash160(data: bytes) -> bytes:
+    """Вычисляет RIPEMD-160(SHA-256(data))."""
+    sha256_hash = hashlib.sha256(data).digest()
+    ripemd160_hash = hashlib.new('ripemd160', sha256_hash).digest()
+    return ripemd160_hash
+
 
 # --- ФУНКЦИИ BECH32 ---
 
 def polymod(values: list) -> int:
     """Вычисляет полином для контрольной суммы Bech32."""
-    generator = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d424884, 0x7a14c118]
+    generator = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233fa, 0x2a1462b3]
     chk = 1
     for value in values:
         top = chk >> 25
@@ -83,7 +89,7 @@ def bech32_encode(hrp: str, data: list) -> str:
     combined = [ord(x) >> 5 for x in hrp] + [0] + [ord(x) & 31 for x in hrp] + data
     
     # 2. Вычисляем контрольную сумму (6 символов)
-    checksum = polymod(combined) ^ 1
+    checksum = polymod(combined + [0, 0, 0, 0, 0, 0]) ^ 1
     
     # 3. Преобразуем контрольную сумму в 5-битные символы
     checksum_list = [(checksum >> (5 * (5 - i))) & 31 for i in range(6)]
@@ -99,7 +105,7 @@ def bech32_encode(hrp: str, data: list) -> str:
 def decode_script_to_address(script_hex: str) -> str | None:
     """
     Анализирует scriptPubKey (hex) по шаблонам и декодирует в соответствующий адрес.
-    Поддерживает P2PKH, P2SH, P2WPKH.
+    Поддерживает P2PKH, P2SH, P2WPKH, P2PK.
     """
     try:
         # Длина скрипта в символах HEX
@@ -135,6 +141,31 @@ def decode_script_to_address(script_hex: str) -> str | None:
         if script_len == 50 and script_hex.startswith('76a914') and script_hex.endswith('88ac'): # 25 байт
             # Извлекаем 20-байтовый хеш публичного ключа
             pubkey_hash = script_bytes[3:-2] # Пропускаем 76a914 и 88ac
+            
+            # Кодируем в Base58Check с префиксом P2PKH
+            return base58check_encode(VERSION_P2PKH, pubkey_hash)
+
+        # --- 4. P2PK (Pay to Public Key) - для старых транзакций ---
+        # Шаблон: [публичный ключ] OP_CHECKSIG
+        # Пример: 41[65-байтный публичный ключ]ac
+        if script_len == 134 and script_hex.endswith('ac'): # 67 байт
+            # Извлекаем публичный ключ (первые 65 байт после длины)
+            pubkey = script_bytes[1:-1] # Пропускаем первый байт (длину) и последний (ac)
+            
+            # Вычисляем hash160 от публичного ключа
+            pubkey_hash = hash160(pubkey)
+            
+            # Кодируем в Base58Check с префиксом P2PKH
+            return base58check_encode(VERSION_P2PKH, pubkey_hash)
+
+        # --- 5. P2PK (сжатый публичный ключ) ---
+        # Шаблон: 21[33-байтный сжатый публичный ключ]ac
+        if script_len == 70 and script_hex.endswith('ac'): # 35 байт
+            # Извлекаем сжатый публичный ключ
+            pubkey = script_bytes[1:-1] # Пропускаем первый байт (длину) и последний (ac)
+            
+            # Вычисляем hash160 от публичного ключа
+            pubkey_hash = hash160(pubkey)
             
             # Кодируем в Base58Check с префиксом P2PKH
             return base58check_encode(VERSION_P2PKH, pubkey_hash)
