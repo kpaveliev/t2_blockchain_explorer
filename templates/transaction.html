@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+
+{% block title %}Транзакция {{ txid }} - Bitcoin Explorer{% endblock %}
+
+{% block content %}
+<div class="transaction-detail">
+    <h2>Транзакция</h2>
+    <div class="txid">{{ txid }}</div>
+    
+    <div class="transaction-sections">
+        <section class="addresses">
+            <h3>Связанные адреса</h3>
+            {% if addresses %}
+                <ul>
+                {% for address in addresses %}
+                    <li>
+                        <a href="/address/{{ address }}" class="address-link">
+                            {{ address }}
+                        </a>
+                    </li>
+                {% endfor %}
+                </ul>
+            {% else %}
+                <p>Нет связанных адресов</p>
+            {% endif %}
+        </section>
+        
+        <section class="utxos">
+            <h3>Непотраченные выходы (UTXO)</h3>
+            {% if utxos %}
+                <ul>
+                {% for utxo in utxos %}
+                    <li>
+                        <strong>{{ utxo.utxo }}</strong> → 
+                        <a href="/address/{{ utxo.address }}">{{ utxo.address }}</a>
+                    </li>
+                {% endfor %}
+                </ul>
+            {% else %}
+                <p>Все выходы потрачены</p>
+            {% endif %}
+        </section>
+    </div>
+    
+    <div class="navigation">
+        <a href="/" class="btn">Новый поиск</a>
+    </div>
+</div>
+{% endblock %}

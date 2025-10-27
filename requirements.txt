@@ -2,3 +2,4 @@ bitcoinrpc
 lmdb
 python-dotenv
 base58
+flask

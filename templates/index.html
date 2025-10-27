@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="hero">
+    <h2>Bitcoin Blockchain Explorer</h2>
+    <p>Исследуйте транзакции и адреса Bitcoin</p>
+    
+    {% if error %}
+    <div class="error">{{ error }}</div>
+    {% endif %}
+    
+    <form action="/search" method="get" class="main-search">
+        <input type="text" name="q" placeholder="Введите TXID (64 символа) или Bitcoin адрес..." required>
+        <button type="submit">Найти</button>
+    </form>
+</div>
+
+<div class="features">
+    <div class="feature">
+        <h3>🔍 Поиск транзакций</h3>
+        <p>Найдите любую транзакцию по ее TXID</p>
+    </div>
+    <div class="feature">
+        <h3>📊 История адресов</h3>
+        <p>Просмотрите полную историю любого Bitcoin адреса</p>
+    </div>
+    <div class="feature">
+        <h3>💰 Балансы UTXO</h3>
+        <p>Узнайте текущие непотраченные выходы адреса</p>
+    </div>
+</div>
+{% endblock %}

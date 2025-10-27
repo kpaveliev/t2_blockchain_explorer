@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+
+{% block title %}Адрес {{ address }} - Bitcoin Explorer{% endblock %}
+
+{% block content %}
+<div class="address-detail">
+    <h2>Bitcoin Адрес</h2>
+    <div class="address">{{ address }}</div>
+    
+    <div class="stats">
+        <h3>Статистика</h3>
+        <div class="stat-grid">
+            <div class="stat">
+                <span class="label">Всего транзакций:</span>
+                <span class="value">{{ stats.total_transactions }}</span>
+            </div>
+            <div class="stat">
+                <span class="label">Непотраченных выходов:</span>
+                <span class="value">{{ stats.total_utxos }}</span>
+            </div>
+            {% if stats.first_seen %}
+            <div class="stat">
+                <span class="label">Первая транзакция:</span>
+                <span class="value">
+                    <a href="/transaction/{{ stats.first_seen }}">{{ stats.first_seen[:16] }}...</a>
+                </span>
+            </div>
+            {% endif %}
+        </div>
+    </div>
+    
+    <div class="address-sections">
+        <section class="history">
+            <h3>История транзакций</h3>
+            {% if history %}
+                <ul>
+                {% for txid in history %}
+                    <li>
+                        <a href="/transaction/{{ txid }}" class="tx-link">
+                            {{ txid }}
+                        </a>
+                    </li>
+                {% endfor %}
+                </ul>
+            {% else %}
+                <p>Нет истории транзакций</p>
+            {% endif %}
+        </section>
+        
+        <section class="utxos">
+            <h3>Непотраченные выходы</h3>
+            {% if utxos %}
+                <ul>
+                {% for utxo in utxos %}
+                    <li>
+                        <a href="/transaction/{{ utxo.split(':')[0] }}">
+                            {{ utxo }}
+                        </a>
+                    </li>
+                {% endfor %}
+                </ul>
+            {% else %}
+                <p>Нет непотраченных выходов</p>
+            {% endif %}
+        </section>
+    </div>
+    
+    <div class="navigation">
+        <a href="/" class="btn">Новый поиск</a>
+    </div>
+</div>
+{% endblock %}
